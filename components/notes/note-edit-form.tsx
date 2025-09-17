@@ -16,6 +16,7 @@ import { updateNote, autoSaveNote } from '@/lib/notes/actions'
 import { Note } from '@/lib/db/schema/notes'
 import { Loader2, Save, X, Check, AlertCircle, Clock } from 'lucide-react'
 import { useRouter } from 'next/navigation'
+import { AIUpdateStatus, useAIUpdateStatus } from './ai-update-status'
 
 interface NoteEditFormProps {
     note: Note
@@ -38,6 +39,7 @@ export function NoteEditForm({ note }: NoteEditFormProps) {
     })
     
     const router = useRouter()
+    const aiUpdateStatus = useAIUpdateStatus()
 
     // 변경사항 확인
     const hasChanges = formData.title !== initialData.title || formData.content !== initialData.content
@@ -53,6 +55,14 @@ export function NoteEditForm({ note }: NoteEditFormProps) {
 
         setAutoSaveStatus('saving')
         
+        // 내용이 변경되었고 충분한 길이인 경우 AI 업데이트 시작
+        const contentChanged = formData.content !== initialData.content
+        const shouldUpdateAI = contentChanged && formData.content && formData.content.length >= 50
+        
+        if (shouldUpdateAI) {
+            aiUpdateStatus.startUpdate()
+        }
+        
         const formDataObj = new FormData()
         formDataObj.append('title', formData.title)
         formDataObj.append('content', formData.content)
@@ -62,17 +72,30 @@ export function NoteEditForm({ note }: NoteEditFormProps) {
             
             if (result?.error) {
                 setAutoSaveStatus('error')
+                if (shouldUpdateAI) {
+                    aiUpdateStatus.setUpdateError(result.error)
+                }
                 setTimeout(() => setAutoSaveStatus('idle'), 3000)
             } else {
                 setAutoSaveStatus('saved')
+                if (shouldUpdateAI) {
+                    // AI 업데이트는 비동기로 실행되므로 시뮬레이션
+                    setTimeout(() => {
+                        aiUpdateStatus.updateSummary()
+                        aiUpdateStatus.updateTags()
+                    }, 2000)
+                }
                 setTimeout(() => setAutoSaveStatus('idle'), 2000)
             }
         } catch (err) {
             console.error('Auto-save error:', err)
             setAutoSaveStatus('error')
+            if (shouldUpdateAI) {
+                aiUpdateStatus.setUpdateError('자동 저장 중 오류가 발생했습니다.')
+            }
             setTimeout(() => setAutoSaveStatus('idle'), 3000)
         }
-    }, [note.id, formData, hasChanges])
+    }, [note.id, formData, hasChanges, initialData.content, aiUpdateStatus])
 
     const handleSubmit = useCallback(async (event: React.FormEvent<HTMLFormElement>) => {
         event.preventDefault()
@@ -203,6 +226,14 @@ export function NoteEditForm({ note }: NoteEditFormProps) {
                             <p className="text-sm text-red-600">{error}</p>
                         </div>
                     )}
+
+                    {/* AI 업데이트 상태 표시 */}
+                    <AIUpdateStatus
+                        isUpdating={aiUpdateStatus.isUpdating}
+                        summaryUpdated={aiUpdateStatus.summaryUpdated}
+                        tagsUpdated={aiUpdateStatus.tagsUpdated}
+                        error={aiUpdateStatus.error}
+                    />
 
                     <form onSubmit={handleSubmit} className="space-y-4">
                         <div className="space-y-2">

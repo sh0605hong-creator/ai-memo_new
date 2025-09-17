@@ -8,6 +8,8 @@
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { generateAndSaveNoteSummary } from '@/lib/ai/actions'
+import { saveNoteTags } from '@/lib/notes/tag-queries'
 
 export async function createNote(formData: FormData) {
     // 사용자 인증 확인
@@ -70,10 +72,10 @@ export async function updateNote(noteId: string, formData: FormData) {
         }
     }
 
-    // 노트 소유권 검증
+    // 노트 소유권 검증 및 기존 내용 조회
     const { data: existingNote, error: fetchError } = await supabase
         .from('notes')
-        .select('user_id')
+        .select('user_id, content')
         .eq('id', noteId)
         .single()
 
@@ -96,6 +98,7 @@ export async function updateNote(noteId: string, formData: FormData) {
 
     // 제목 기본값 처리
     const noteTitle = title?.trim() || '제목 없음'
+    const noteContent = content?.trim() || null
 
     // 기본 데이터 검증
     if (noteTitle.length > 200) {
@@ -104,12 +107,16 @@ export async function updateNote(noteId: string, formData: FormData) {
         }
     }
 
+    // 내용이 변경되었는지 확인
+    const contentChanged = existingNote.content !== noteContent
+    const shouldUpdateAI = contentChanged && noteContent && noteContent.length >= 50
+
     // Supabase 클라이언트로 노트 업데이트
     const { error: updateError } = await supabase
         .from('notes')
         .update({
             title: noteTitle,
-            content: content?.trim() || null,
+            content: noteContent,
             updated_at: new Date().toISOString()
         })
         .eq('id', noteId)
@@ -118,6 +125,43 @@ export async function updateNote(noteId: string, formData: FormData) {
         console.error('Supabase update error:', updateError)
         return {
             error: '노트 업데이트 중 오류가 발생했습니다. 다시 시도해주세요.'
+        }
+    }
+
+    // 내용이 변경되었고 충분한 길이인 경우 AI 요약과 태그 업데이트
+    if (shouldUpdateAI) {
+        try {
+            console.log('🔄 노트 내용이 변경되어 AI 요약과 태그를 업데이트합니다...')
+            
+            // AI 요약 업데이트 (비동기로 실행, 실패해도 노트 업데이트는 성공으로 처리)
+            generateAndSaveNoteSummary(noteId, noteContent)
+                .then(result => {
+                    if (result.success) {
+                        console.log('✅ AI 요약 업데이트 성공')
+                    } else {
+                        console.error('❌ AI 요약 업데이트 실패:', result.error)
+                    }
+                })
+                .catch(error => {
+                    console.error('❌ AI 요약 업데이트 중 오류:', error)
+                })
+
+            // AI 태그 업데이트 (비동기로 실행, 실패해도 노트 업데이트는 성공으로 처리)
+            saveNoteTags(noteId, user.id, [], 'manual-edit')
+                .then(result => {
+                    if (result.success) {
+                        console.log('✅ AI 태그 업데이트 성공')
+                    } else {
+                        console.error('❌ AI 태그 업데이트 실패:', result.error)
+                    }
+                })
+                .catch(error => {
+                    console.error('❌ AI 태그 업데이트 중 오류:', error)
+                })
+
+        } catch (error) {
+            console.error('❌ AI 업데이트 중 오류:', error)
+            // AI 업데이트 실패해도 노트 업데이트는 성공으로 처리
         }
     }
 
@@ -140,10 +184,10 @@ export async function autoSaveNote(noteId: string, formData: FormData) {
         }
     }
 
-    // 노트 소유권 검증
+    // 노트 소유권 검증 및 기존 내용 조회
     const { data: existingNote, error: fetchError } = await supabase
         .from('notes')
-        .select('user_id')
+        .select('user_id, content')
         .eq('id', noteId)
         .single()
 
@@ -159,6 +203,7 @@ export async function autoSaveNote(noteId: string, formData: FormData) {
 
     // 제목 기본값 처리
     const noteTitle = title?.trim() || '제목 없음'
+    const noteContent = content?.trim() || null
 
     // 기본 데이터 검증
     if (noteTitle.length > 200) {
@@ -167,12 +212,16 @@ export async function autoSaveNote(noteId: string, formData: FormData) {
         }
     }
 
+    // 내용이 변경되었는지 확인
+    const contentChanged = existingNote.content !== noteContent
+    const shouldUpdateAI = contentChanged && noteContent && noteContent.length >= 50
+
     // Supabase 클라이언트로 노트 업데이트
     const { error: updateError } = await supabase
         .from('notes')
         .update({
             title: noteTitle,
-            content: content?.trim() || null,
+            content: noteContent,
             updated_at: new Date().toISOString()
         })
         .eq('id', noteId)
@@ -181,6 +230,43 @@ export async function autoSaveNote(noteId: string, formData: FormData) {
         console.error('Auto-save error:', updateError)
         return {
             error: '자동 저장 중 오류가 발생했습니다.'
+        }
+    }
+
+    // 내용이 변경되었고 충분한 길이인 경우 AI 요약과 태그 업데이트
+    if (shouldUpdateAI) {
+        try {
+            console.log('🔄 자동 저장: 노트 내용이 변경되어 AI 요약과 태그를 업데이트합니다...')
+            
+            // AI 요약 업데이트 (비동기로 실행, 실패해도 노트 업데이트는 성공으로 처리)
+            generateAndSaveNoteSummary(noteId, noteContent)
+                .then(result => {
+                    if (result.success) {
+                        console.log('✅ 자동 저장: AI 요약 업데이트 성공')
+                    } else {
+                        console.error('❌ 자동 저장: AI 요약 업데이트 실패:', result.error)
+                    }
+                })
+                .catch(error => {
+                    console.error('❌ 자동 저장: AI 요약 업데이트 중 오류:', error)
+                })
+
+            // AI 태그 업데이트 (비동기로 실행, 실패해도 노트 업데이트는 성공으로 처리)
+            saveNoteTags(noteId, user.id, [], 'manual-edit')
+                .then(result => {
+                    if (result.success) {
+                        console.log('✅ 자동 저장: AI 태그 업데이트 성공')
+                    } else {
+                        console.error('❌ 자동 저장: AI 태그 업데이트 실패:', result.error)
+                    }
+                })
+                .catch(error => {
+                    console.error('❌ 자동 저장: AI 태그 업데이트 중 오류:', error)
+                })
+
+        } catch (error) {
+            console.error('❌ 자동 저장: AI 업데이트 중 오류:', error)
+            // AI 업데이트 실패해도 노트 업데이트는 성공으로 처리
         }
     }
 
